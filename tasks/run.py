@@ -114,12 +114,9 @@ def run_task(task_manager: TaskManager) -> None:
 
 
 
-if __name__ == '__main__':
-    # settings
-    random.seed(42)
-
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='Run tasks with specified modules.')
-    parser.add_argument('--task', type=str, choices=['alfworld', 'fever', 'pddl', 'sciworld'])
+    parser.add_argument('--task', type=str, choices=['alfworld', 'fever', 'hotpotqa', 'pddl', 'sciworld'])
     parser.add_argument('--mas_type', type=str, choices=['autogen', 'macnet', 'dylan'])
     parser.add_argument('--mas_memory', type=str, default='none', help='Specify mas memory module')
     parser.add_argument('--reasoning', type=str, default='io', help='Specify reasoning module')
@@ -131,7 +128,15 @@ if __name__ == '__main__':
     parser.add_argument('--threshold', type=float, default=0.0, help='threshold for traj similarity.')
     parser.add_argument('--use_projector', action='store_true', help='whether to use role projector.')
     parser.add_argument('--hop', type=int, default=1, help='hop for traj similarity.')
+    parser.add_argument('--working_dir', type=str, default=None, help='Optional working directory to isolate db and logs.')
+    return parser
 
+
+if __name__ == '__main__':
+    # settings
+    random.seed(42)
+
+    parser = build_arg_parser()
     args = parser.parse_args()
 
     task: str = args.task
@@ -142,7 +147,10 @@ if __name__ == '__main__':
     reasoning_type: str = args.reasoning
     
     # dir
-    WORKING_DIR = os.path.join('./.db', get_model_type(model_type), task, mas_type, f'{mas_memory_type}')
+    if args.working_dir:
+        WORKING_DIR = args.working_dir
+    else:
+        WORKING_DIR = os.path.join('./.db', get_model_type(model_type), task, mas_type, f'{mas_memory_type}')
     # if os.path.exists(WORKING_DIR):
     #     shutil.rmtree(WORKING_DIR)
     os.makedirs(WORKING_DIR, exist_ok=True)

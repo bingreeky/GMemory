@@ -20,10 +20,18 @@ MAX_TOKEN = LLM_CONFIG.get("max_token", 512)
 TEMPERATURE = LLM_CONFIG.get("temperature", 0.1)
 NUM_COMPS = LLM_CONFIG.get("num_comps", 1)
 
-URL = os.environ["OPENAI_API_BASE"]
-KEY = os.environ["OPENAI_API_KEY"]
+URL = os.environ.get("OPENAI_API_BASE", "")
+KEY = os.environ.get("OPENAI_API_KEY", "")
+
+
+def _mask_api_key(api_key: Optional[str]) -> str:
+    if not api_key:
+        return "<unset>"
+    return "***"
+
+
 print('# api url: ', URL)
-print('# api key: ', KEY)
+print('# api key: ', _mask_api_key(KEY))
 
 
 completion_tokens, prompt_tokens = 0, 0
@@ -66,8 +74,8 @@ class GPTChat(LLM):
     def __init__(self, model_name: str):
         super().__init__(model_name=model_name)
         self.client = OpenAI(
-            base_url=URL,
-            api_key=KEY
+            base_url=os.environ.get("OPENAI_API_BASE") or URL,
+            api_key=os.environ.get("OPENAI_API_KEY") or KEY
         )
 
     def __call__(

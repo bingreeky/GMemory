@@ -21,6 +21,43 @@ from .prompt import GMemoryPrompts
 from mas.utils import load_json, write_json, random_divide_list
 from mas.llm import LLMCallable, Message
 
+_DOMAIN_PREFIX_RE = re.compile(r'^\[([A-Za-z0-9_\-]+)\]\s+')
+
+
+def extract_task_domain(task_text: str) -> str | None:
+    """Extract leading `[domain]` tag from a task string (e.g. PDDL domains)."""
+    if not isinstance(task_text, str):
+        return None
+    match = _DOMAIN_PREFIX_RE.match(task_text.strip())
+    return match.group(1) if match else None
+
+
+def build_chroma_filter(label: bool | None = None, domain: str | None = None) -> dict | None:
+    """Build a Chroma metadata filter compatible with Chroma's `$and` syntax."""
+    conditions: list[dict] = []
+    if label is not None:
+        conditions.append({'label': label})
+    if domain is not None:
+        conditions.append({'domain': domain})
+    if not conditions:
+        return None
+    if len(conditions) == 1:
+        return conditions[0]
+    return {'$and': conditions}
+
+
+def _parse_importance_score(response: str) -> int:
+    if not isinstance(response, str):
+        return 0
+    text = response.strip()
+    m = re.search(r'\b(\d+)\s*(?:/|out\s+of)\s*10\b', text, flags=re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    cleaned = re.sub(r'\b[01]\s*(?:-|–|to)\s*10\b', ' ', text, flags=re.IGNORECASE)
+    nums = re.findall(r'\d+', cleaned)
+    return int(nums[-1]) if nums else 0
+
+
 @dataclass
 class GMemory(MASMemoryBase):
     """
@@ -93,6 +130,9 @@ class GMemory(MASMemoryBase):
         self.task_layer.add_task_node(mas_message.task_main)
 
         meta_data: dict = MASMessage.to_dict(mas_message)
+        domain = extract_task_domain(mas_message.task_main)
+        if domain is not None:
+            meta_data['domain'] = domain
         memory_doc = Document(
             page_content=mas_message.task_main,   
             metadata=meta_data
@@ -132,34 +172,52 @@ class GMemory(MASMemoryBase):
 
         true_tasks_doc: list[Document] = []
         false_tasks_doc: list[Document] = []
+        query_domain = extract_task_domain(query_task)
+        domain_filter = build_chroma_filter(domain=query_domain)
         
         # find related tasks in task layer
         related_point_num: int = max((successful_topk + failed_topk) // 2, 1)
         task_mains: list[str] = self.task_layer.retrieve_related_task(query_task=query_task, node_num=related_point_num, hop=self._hop)
         for task_main in task_mains:
-            doc = self.main_memory.similarity_search(task_main, k=1)[0]
+            search_kwargs = {'filter': domain_filter} if domain_filter is not None else {}
+            matched_docs = self.main_memory.similarity_search(task_main, k=1, **search_kwargs)
+            if not matched_docs:
+                continue
+            doc = matched_docs[0]
+            if query_domain is not None and extract_task_domain(doc.page_content) != query_domain:
+                continue
 
             if doc.metadata.get('label') == True:
-                true_tasks_doc.append(doc)
+                if doc not in true_tasks_doc:
+                    true_tasks_doc.append(doc)
             elif doc.metadata.get('label') == False:
-                false_tasks_doc.append(doc)
+                if doc not in false_tasks_doc:
+                    false_tasks_doc.append(doc)
             else:
                 raise RuntimeError('The document object\'s metadata should have `label` attribute.')
         
         # If the specified number is not met, fill in the rest using similarity-based augmentation.
-        if len(true_tasks_doc) < successful_topk:
-            true_tasks_doc = self.main_memory.similarity_search(
-                query=query_task, k=successful_topk, filter={'label': True}
+        if successful_topk > 0 and len(true_tasks_doc) < successful_topk:
+            extra_true_docs = self.main_memory.similarity_search(
+                query=query_task,
+                k=successful_topk,
+                filter=build_chroma_filter(label=True, domain=query_domain),
             )
-            for doc in true_tasks_doc:
+            for doc in extra_true_docs:
+                if query_domain is not None and extract_task_domain(doc.page_content) != query_domain:
+                    continue
                 if doc not in true_tasks_doc:
                     true_tasks_doc.append(doc)
         
-        if len(false_tasks_doc) < failed_topk:
-            false_tasks_doc = self.main_memory.similarity_search(
-                query=query_task, k=failed_topk, filter={'label': False}
+        if failed_topk > 0 and len(false_tasks_doc) < failed_topk:
+            extra_false_docs = self.main_memory.similarity_search(
+                query=query_task,
+                k=failed_topk,
+                filter=build_chroma_filter(label=False, domain=query_domain),
             )
-            for doc in false_tasks_doc:
+            for doc in extra_false_docs:
+                if query_domain is not None and extract_task_domain(doc.page_content) != query_domain:
+                    continue
                 if doc not in false_tasks_doc:
                     false_tasks_doc.append(doc)
 
@@ -224,7 +282,7 @@ class GMemory(MASMemoryBase):
             )
             response: str = self.llm_model(messages=[Message('system', GMemoryPrompts.generative_task_system_prompt), 
                                                      Message('user', prompt)])
-            score = int(re.search(r'\d+', response).group()) if re.search(r'\d+', response) else 0
+            score = _parse_importance_score(response)
             importance_score.append(score)
         
         sorted_success_tasks = [task for _, task in sorted(zip(importance_score, successful_task_trajectories), 
@@ -382,9 +440,13 @@ class TaskLayer:
 
         self.graph.add_node(task_main)
 
+        domain = extract_task_domain(task_main)
+        domain_filter = build_chroma_filter(domain=domain)
+        search_kwargs = {'filter': domain_filter} if domain_filter is not None else {}
         results: list[tuple[Document, float]] = self.task_storage.similarity_search_with_score(
             query=task_main,
-            k=10 
+            k=10,
+            **search_kwargs,
         )
         
         for doc, distance in results:
@@ -393,6 +455,10 @@ class TaskLayer:
                 continue  
 
             neighbor = doc.page_content
+            if neighbor == task_main:
+                continue
+            if domain is not None and extract_task_domain(neighbor) != domain:
+                continue
 
             if neighbor not in self.graph:
                 self.graph.add_node(neighbor)
@@ -413,13 +479,24 @@ class TaskLayer:
         Returns:
             list[str]: A list of related task nodes, including top similar tasks and their neighbors within the given hop.
         """
-        tasks: list[tuple[Document, float]] = self.task_storage.similarity_search_with_score(query=query_task, k=node_num)
+        domain = extract_task_domain(query_task)
+        domain_filter = build_chroma_filter(domain=domain)
+        search_kwargs = {'filter': domain_filter} if domain_filter is not None else {}
+        tasks: list[tuple[Document, float]] = self.task_storage.similarity_search_with_score(
+            query=query_task,
+            k=node_num,
+            **search_kwargs,
+        )
         top_nodes = [doc[0].page_content for doc in tasks]
 
         related_nodes = set(top_nodes)
         for node in top_nodes:
+            if node not in self.graph:
+                continue
             neighbours = nx.single_source_shortest_path_length(self.graph, node, cutoff=hop).keys()
             related_nodes.update(neighbours)
+        if domain is not None:
+            related_nodes = {node for node in related_nodes if extract_task_domain(node) == domain}
         return list(related_nodes)
     
     def cluster_tasks(self) -> None:
@@ -439,6 +516,10 @@ class TaskLayer:
             if embedding is not None:
                 embeddings.append(embedding)
                 valid_nodes.append(node)
+
+        if not valid_nodes:
+            self._index_done()
+            return
 
         X = np.vstack(embeddings)
         fin = FINCH(metric='cosine')
@@ -509,16 +590,17 @@ class InsightsManager:
 
         self.task_layer.cluster_tasks()
         
-        label_tasks: dict[int, list[str]] = {}
+        label_tasks: dict[tuple[str | None, int], list[str]] = {}
         for task_main, label_id in self.task_layer:
             if label_id is None:
                 raise RuntimeError('Label id should not be none.')
-            if label_id not in label_tasks.keys():
-                label_tasks[label_id] = [task_main]
+            group_key = (extract_task_domain(task_main), label_id)
+            if group_key not in label_tasks:
+                label_tasks[group_key] = [task_main]
             else:
-                label_tasks[label_id].append(task_main)
+                label_tasks[group_key].append(task_main)
         
-        merged_label_rules: dict[int, list[str]] = {}
+        merged_label_rules: dict[tuple[str | None, int], list[str]] = {}
         for task_type, related_task_mains in label_tasks.items():
             related_ids, related_insights = self._find_related_insights(task_mains=related_task_mains)
             related_rules: list[str] = [insight['rule'] for insight in related_insights]
@@ -594,26 +676,35 @@ class InsightsManager:
 
         true_tasks_doc: list[tuple[Document, float]] = []
         false_tasks_doc: list[tuple[Document, float]] = []
+        query_domain = extract_task_domain(query_task)
 
         if successful_topk != 0:
             true_tasks_doc = self.task_storage.similarity_search_with_score(
-                query=query_task, k=successful_topk, filter={'label': True}
+                query=query_task,
+                k=successful_topk,
+                filter=build_chroma_filter(label=True, domain=query_domain),
             )
         if failed_topk != 0:
             false_tasks_doc = self.task_storage.similarity_search_with_score(
-                query=query_task, k=failed_topk, filter={'label': False}
+                query=query_task,
+                k=failed_topk,
+                filter=build_chroma_filter(label=False, domain=query_domain),
             )
-        sorted(true_tasks_doc, key=lambda x: x[1]) 
-        sorted(false_tasks_doc, key=lambda x: x[1]) 
+        true_tasks_doc = sorted(true_tasks_doc, key=lambda x: x[1])
+        false_tasks_doc = sorted(false_tasks_doc, key=lambda x: x[1])
 
         true_task_messages: list[MASMessage] = []
         false_task_messages: list[MASMessage] = []
         for doc in true_tasks_doc:
+            if query_domain is not None and extract_task_domain(doc[0].page_content) != query_domain:
+                continue
             meta_data: dict = doc[0].metadata
             mas_message: MASMessage = MASMessage.from_dict(meta_data)
             true_task_messages.append(mas_message)
         
         for doc in false_tasks_doc:
+            if query_domain is not None and extract_task_domain(doc[0].page_content) != query_domain:
+                continue
             meta_data: dict = doc[0].metadata
             mas_message: MASMessage = MASMessage.from_dict(meta_data)
             false_task_messages.append(mas_message)
@@ -649,6 +740,8 @@ class InsightsManager:
         SUCCESS_TASK_NUM, FAIL_TASK_NUM = 3, 1
 
         all_ids = self.task_storage.get()['ids']
+        if not all_ids:
+            return
         for _ in range(num_points):  
 
             random_id = random.choice(all_ids)
@@ -797,7 +890,7 @@ class InsightsManager:
         banned_words = ['ADD', 'AGREE', 'EDIT']
         for operation, text in matches:
             text = text.strip()
-            if text != '' and not any([w in text for w in banned_words]) and text.endswith('.'):
+            if text != '' and not any([w in text for w in banned_words]):
 
                 if 'ADD' in operation:
                     res.append(('ADD', text))
@@ -812,6 +905,9 @@ class InsightsManager:
         max_rules_num: int = 10
     ) -> None:
 
+        domains = {extract_task_domain(t) for t in relative_tasks}
+        task_domain = next(iter(domains)) if len(domains) == 1 else None
+
         delete_indices = []
         for i in range(len(operations)):
             operation, operation_rule_text = operations[i]
@@ -819,12 +915,12 @@ class InsightsManager:
             rule_num = int(operation.split(' ')[1]) if ' ' in operation else None
 
             if operation_type == 'ADD':    
-                if self._is_existing_rule(operation_rule_text): 
+                if self._is_existing_rule(operation_rule_text, domain=task_domain): 
                     delete_indices.append(i)
                     
             elif operation_type == 'EDIT':   
-                if self._is_existing_rule(operation_rule_text): 
-                    rule_num: int = self._retrieve_rule_index(operation_rule_text)
+                if self._is_existing_rule(operation_rule_text, domain=task_domain): 
+                    rule_num: int = self._retrieve_rule_index(operation_rule_text, domain=task_domain)
                     operations[i] = (f'AGREE {rule_num + 1}', operation_rule_text)   
 
                 elif (rule_num is None) or (rule_num > len(self.insights_memory)) or (rule_num <= 0):   
@@ -856,14 +952,23 @@ class InsightsManager:
                     rule_data['negative_correlation_tasks'] = list(set(rule_data['negative_correlation_tasks'] + relative_tasks))  
 
                 elif operation_type == 'AGREE':
-                    rule_index: int = self._retrieve_rule_index(operation_rule_text) 
+                    if ' ' in operation:
+                        rule_index = int(operation.split(' ')[1]) - 1
+                    else:
+                        rule_index = self._retrieve_rule_index(operation_rule_text, domain=task_domain)
+                    if rule_index < 0 or rule_index >= len(self.insights_memory):
+                        continue
                     rule_data: dict = self.insights_memory[rule_index]
+                    if not self._insight_matches_domain(rule_data, task_domain):
+                        continue
                     rule_data['score'] += 1
                     rule_data['positive_correlation_tasks'] = list(set(rule_data['positive_correlation_tasks'] + relative_tasks))
 
                 elif operation_type == 'EDIT': 
                     rule_index = int(operation.split(' ')[1]) - 1
                     rule_data: dict = self.insights_memory[rule_index]
+                    if not self._insight_matches_domain(rule_data, task_domain):
+                        continue
                     rule_data['rule'] = operation_rule_text
                     rule_data['score'] += 1
                     rule_data['positive_correlation_tasks'] = list(set(rule_data['positive_correlation_tasks'] + relative_tasks))
@@ -877,16 +982,29 @@ class InsightsManager:
                     }
                     self.insights_memory.append(meta_data)
 
-    def _is_existing_rule(self, operation_rule_text: str) -> bool:
+    @staticmethod
+    def _insight_matches_domain(insight: dict, domain: str | None) -> bool:
+        if domain is None:
+            return True
+        pos_tasks = insight.get('positive_correlation_tasks', [])
+        if not pos_tasks:
+            return False
+        return all(extract_task_domain(t) == domain for t in pos_tasks)
+
+    def _is_existing_rule(self, operation_rule_text: str, domain: str | None = None) -> bool:
 
         for insight in self.insights_memory:
+            if not self._insight_matches_domain(insight, domain):
+                continue
             if insight['rule'] in operation_rule_text:
                 return True
         return False
     
-    def _retrieve_rule_index(self, operation_rule_text: str) -> int:
+    def _retrieve_rule_index(self, operation_rule_text: str, domain: str | None = None) -> int:
 
         for idx, insight in enumerate(self.insights_memory):
+            if not self._insight_matches_domain(insight, domain):
+                continue
             if insight['rule'] in operation_rule_text:
                 return idx
         return -1

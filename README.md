@@ -18,10 +18,12 @@ pip install -r requirements.txt
 ## 🚀 Quick Start
 
 ### 🌳 Environments
-Please download the ALFWorld, PDDL, FEVER datasets and place it in the data folder.
+Please download the ALFWorld, PDDL, FEVER, SciWorld, HotpotQA datasets and place them in the data folder.
 - 🏠 [ALFWorld](https://github.com/alfworld/alfworld)
 - 🐹 [PDDL](https://github.com/hkust-nlp/AgentBoard)
 - 🌡️ [FEVER](https://github.com/awslabs/fever)
+- 🔬 [ScienceWorld](https://github.com/allenai/ScienceWorld)
+- 🔥 [HotpotQA](https://hotpotqa.github.io/) (`python scripts/prepare_hotpotqa.py`)
 
 The file structure should be organized as follows:
 ```
@@ -32,6 +34,10 @@ data
     └── test.json
 └── fever
     └── fever_dev.jsonl
+└── sciworld
+    └── test.jsonl
+└── hotpotqa
+    └── hotpotqa_dev.jsonl
 ```
 
 ### 🔑 Add API keys in template.env and change its name to .env
@@ -53,7 +59,9 @@ OPENAI_API_KEY = ""  # for OpenAI LLM backend
     ```
     python tasks/run.py --task alfworld --reasoning io --mas_memory g-memory --max_trials 30 --mas_type autogen --model <your model here>
     python tasks/run.py --task pddl --reasoning io --mas_memory g-memory --max_trials 30 --mas_type autogen --model <your model here>
-    python tasks/run.py --task fever --reasoning io --mas_memory g-memory --mas_trials 15 --mas_type autogen --model <your model here>
+    python tasks/run.py --task fever --reasoning io --mas_memory g-memory --max_trials 15 --mas_type autogen --model <your model here>
+    python tasks/run.py --task sciworld --reasoning io --mas_memory g-memory --max_trials 30 --mas_type autogen --model <your model here>
+    python tasks/run.py --task hotpotqa --reasoning io --mas_memory g-memory --max_trials 15 --mas_type autogen --model <your model here>
     ```
 
 ## 🫡 Citation
@@ -70,4 +78,3 @@ If you find this repository helpful, a citation to our paper would be greatly ap
 ## 🙏 Acknowledgement
 - We sincerely thank [ExpeL](https://github.com/LeapLabTHU/ExpeL) for providing their prompt designs.
 - We also extend our heartfelt thanks to [AgentSquare](https://github.com/tsinghua-fib-lab/AgentSquare) for their dataset environments and baseline implementations.
-

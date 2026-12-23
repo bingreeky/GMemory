@@ -6,17 +6,22 @@ embedding_model: sentence-transformers/all-MiniLM-L6-v2
 alfworld:
   env_config_path: tasks/env_configs/alfworld_config.yaml 
   max_steps: 30
-  few_shots_num: 1
+  few_shots_num: 2
 
 sciworld:
   env_config_path: tasks/env_configs/sciworld_config.yaml
   max_steps: 30
-  few_shots_num: 0
+  few_shots_num: 1
 
 fever:
   env_config_path: tasks/env_configs/fever_config.yaml
   max_steps: 12
   few_shots_num: 3
+
+hotpotqa:
+  env_config_path: tasks/env_configs/hotpotqa_config.yaml
+  max_steps: 15
+  few_shots_num: 2
 
 pddl:
   env_config_path: tasks/env_configs/pddl_config.yaml

@@ -123,7 +123,7 @@ class FeverEnv(BaseEnv):
 class FeverRecorder(BaseRecorder):
     def __post_init__(self):
         super().__post_init__()
-        self.task = 'hotpotqa'
+        self.task = 'fever'
         self.counts = 0
         self.dones = 0
         self.rewards = 0

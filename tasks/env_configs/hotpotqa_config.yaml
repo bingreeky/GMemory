@@ -1,0 +1,4 @@
+name: hotpotqa
+data_path: data/hotpotqa/hotpotqa_dev.jsonl
+max_trials: 7
+num_fewshots: 2

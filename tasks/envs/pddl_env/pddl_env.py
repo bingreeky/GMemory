@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from typing import Any
-import nltk
+import re
+try:
+    import nltk
+except ImportError:
+    nltk = None
 import json
 import sys
 import os
@@ -58,8 +62,6 @@ class PDDLEnv(BaseEnv):
         self.last_obs = None
 
     def set_env(self, configs: dict) -> tuple[str, str]: 
-        nltk.download('punkt')
-        
         self.game_name: str = configs.get('game_name')
         problem_index: int = configs.get('problem_index')
         if self.game_name is None or problem_index is None:
@@ -69,7 +71,7 @@ class PDDLEnv(BaseEnv):
         self.env.fix_problem_index(problem_index)
 
         self.reset()
-        task_main: str = self._get_goal()
+        task_main: str = f"[{self.game_name}] {self._get_goal()}"
         task_description: str = f'Here is your initial observation: {self._get_obs()}\n**Here is your task: {self._get_goal()}'
         return task_main, task_description  
 
@@ -257,7 +259,13 @@ class PDDLEnv(BaseEnv):
         all_valid_objects_name = [str(obj) for obj in all_valid_objects] 
         all_valid_objects_id = [obj.name for obj in all_valid_objects] 
 
-        tokens = nltk.word_tokenize(text)
+        if nltk is not None:
+            try:
+                tokens = nltk.word_tokenize(text)
+            except LookupError:
+                tokens = re.findall(r"[\w-]+|[^\w\s]", text)
+        else:
+            tokens = re.findall(r"[\w-]+|[^\w\s]", text)
         
         predicate_name = None   
         for token in tokens:
